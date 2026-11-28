@@ -58,4 +58,16 @@ object SaathiStrings {
     fun highContrast(isHi: Boolean) = if (isHi) "उच्च कंट्रास्ट" else "High Contrast"
     fun reducedMotion(isHi: Boolean) = if (isHi) "कम एनिमेशन" else "Reduced Motion"
     fun language(isHi: Boolean) = if (isHi) "भाषा (Language)" else "Language / भाषा"
+
+    // 4-Section Navigation Tabs (SAATHI AI)
+    fun tabSafety(isHi: Boolean) = if (isHi) "सुरक्षा" else "Safety"
+    fun tabHealthcare(isHi: Boolean) = if (isHi) "स्वास्थ्य" else "Healthcare"
+    fun tabSmartHospital(isHi: Boolean) = if (isHi) "अस्पताल" else "Hospital"
+    fun tabProfile(isHi: Boolean) = if (isHi) "प्रोफ़ाइल" else "Profile"
+
+    // Healthcare & Smart Hospital
+    fun healthcareHubTitle(isHi: Boolean) = if (isHi) "स्मार्ट स्वास्थ्य सेवा" else "Smart Healthcare"
+    fun smartHospitalTitle(isHi: Boolean) = if (isHi) "डिजिटल टोकन और कतार" else "Smart Hospital Queue"
+    fun bookAppointment(isHi: Boolean) = if (isHi) "अपॉइंटमेंट बुक करें" else "Book Appointment"
+    fun demoDataNotice(isHi: Boolean) = if (isHi) "प्रदर्शन डेटा (Demo Data)" else "Demonstration Data"
 }

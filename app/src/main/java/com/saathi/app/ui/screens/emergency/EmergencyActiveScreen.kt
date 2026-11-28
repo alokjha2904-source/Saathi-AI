@@ -37,7 +37,10 @@ import com.saathi.app.Screen
 import com.saathi.app.data.local.PreferencesManager
 import com.saathi.app.data.local.SaathiDatabase
 import com.saathi.app.data.model.EmergencyEvent
+import com.saathi.app.data.model.EmergencyHospitalRequestInfo
+import com.saathi.app.data.model.HospitalInfo
 import com.saathi.app.data.model.TrustedContact
+import com.saathi.app.data.repository.HealthcareRepository
 import com.saathi.app.service.ContactDispatchStatus
 import com.saathi.app.service.EmergencyDispatcher
 import com.saathi.app.service.EmergencyService
@@ -566,6 +569,18 @@ fun EmergencyActiveScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            // Consent-Based Emergency-to-Hospital Coordination (Non-blocking, optional)
+            EmergencyHospitalCoordinationCard(
+                eventId = actualEventId,
+                latitude = currentLocation?.latitude ?: emergencyEvent?.latitude,
+                longitude = currentLocation?.longitude ?: emergencyEvent?.longitude,
+                incidentType = emergencyEvent?.type ?: "Medical Emergency",
+                isDemoMode = isDemoMode || (emergencyEvent?.isDemo == true),
+                onTimelineEvent = { msg -> timeline.add(TimelineEntry(System.currentTimeMillis(), msg)) }
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
             if (isRecording) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -753,5 +768,146 @@ fun EmergencyActiveScreen(
                 Text(SaathiStrings.endSos(isHi), fontWeight = FontWeight.Bold)
             }
         }
+    }
+}
+
+@Composable
+private fun EmergencyHospitalCoordinationCard(
+    eventId: String,
+    latitude: Double?,
+    longitude: Double?,
+    incidentType: String,
+    isDemoMode: Boolean,
+    onTimelineEvent: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val preferencesManager = remember { PreferencesManager(context) }
+    val userName by preferencesManager.userName.collectAsState(initial = "")
+    val requests by HealthcareRepository.emergencyRequests.collectAsState()
+
+    var showConsentDialog by remember { mutableStateOf(false) }
+    var nearbyHospitals by remember { mutableStateOf<List<HospitalInfo>>(emptyList()) }
+    var selectedHospital by remember { mutableStateOf<HospitalInfo?>(null) }
+
+    val activeRequest: EmergencyHospitalRequestInfo? = requests.firstOrNull { it.saathiEventId == eventId }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.LocalHospital, contentDescription = null, tint = com.saathi.app.ui.theme.PrimaryTeal)
+                Spacer(Modifier.width(8.dp))
+                Text("Hospital Emergency Coordination", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
+
+            if (activeRequest == null) {
+                Text(
+                    text = "Optionally notify a nearby participating hospital with your explicit consent. Does not replace 112 or SMS alerts.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = {
+                        scope.launch {
+                            nearbyHospitals = HealthcareRepository.fetchHospitals(lat = latitude ?: 20.3541, lng = longitude ?: 85.8145)
+                            selectedHospital = nearbyHospitals.firstOrNull()
+                            showConsentDialog = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Share SOS with Nearby Hospital", fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Text("Request Code: ${activeRequest.requestCode}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("Hospital: ${activeRequest.hospitalName}", fontSize = 13.sp)
+                Text(
+                    text = "Status: ${activeRequest.status.replace("_", " ")}",
+                    fontWeight = FontWeight.Black,
+                    fontSize = 13.sp,
+                    color = if (activeRequest.status == "ACKNOWLEDGED" || activeRequest.status == "ASSISTANCE_COORDINATED") SafeGreen else SecondaryAmber
+                )
+                if (activeRequest.acknowledgedBy != null) {
+                    Text("Acknowledged by: ${activeRequest.acknowledgedBy}", fontSize = 12.sp, color = SafeGreen)
+                } else {
+                    Text("Awaiting explicit hospital staff acknowledgement.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (!activeRequest.hospitalNotes.isNullOrBlank()) {
+                    Text("Hospital Note: ${activeRequest.hospitalNotes}", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            HealthcareRepository.refreshEmergencyRequestStatus(activeRequest.requestCode, eventId)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Refresh Hospital Status", fontSize = 12.sp)
+                }
+            }
+        }
+    }
+
+    if (showConsentDialog) {
+        AlertDialog(
+            onDismissRequest = { showConsentDialog = false },
+            title = { Text("Explicit Consent Required", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Do you consent to sharing your SOS event ID, location coordinates, and incident type with the selected hospital?",
+                        fontSize = 13.sp
+                    )
+                    nearbyHospitals.forEach { h ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = selectedHospital?.id == h.id,
+                                onClick = { selectedHospital = h }
+                            )
+                            Column {
+                                Text(h.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text("${h.distanceKm ?: "-"} km • ${h.phone}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = selectedHospital != null,
+                    onClick = {
+                        val hosp = selectedHospital!!
+                        showConsentDialog = false
+                        scope.launch {
+                            val req = HealthcareRepository.sendConsentEmergencyRequest(
+                                saathiEventId = eventId,
+                                hospital = hosp,
+                                patientName = userName.ifBlank { "SAATHI User" },
+                                latitude = latitude,
+                                longitude = longitude,
+                                incidentType = incidentType,
+                                isDemo = isDemoMode
+                            )
+                            onTimelineEvent("Consent-based SOS shared with ${hosp.name} (${req.requestCode})")
+                        }
+                    }
+                ) {
+                    Text("I Consent & Send")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConsentDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

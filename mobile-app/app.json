@@ -1,0 +1,44 @@
+{
+  "expo": {
+    "name": "CivicEye AI",
+    "slug": "civiceye-ai",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0a0f1e",
+    "splash": {
+      "backgroundColor": "#0a0f1e"
+    },
+    "android": {
+      "package": "com.civiceye.ai",
+      "adaptiveIcon": {
+        "backgroundColor": "#0a0f1e"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.VIBRATE"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "CivicEye AI needs camera to capture infrastructure issues."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "CivicEye AI needs location to tag issue reports accurately."
+        }
+      ],
+      "expo-notifications"
+    ]
+  }
+}

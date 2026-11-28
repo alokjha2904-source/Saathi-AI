@@ -38,7 +38,7 @@ import java.text.SimpleDateFormat
 fun LiveLocationScreen(navController: NavController) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    
+
     var hasLocationPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -48,7 +48,7 @@ fun LiveLocationScreen(navController: NavController) {
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
-        hasLocationPermission = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true || 
+        hasLocationPermission = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
                                 permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
     }
 
@@ -59,54 +59,96 @@ fun LiveLocationScreen(navController: NavController) {
     var lastUpdate by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("Searching") }
     var isSharing by remember { mutableStateOf(false) }
+    var updateCount by remember { mutableIntStateOf(0) }
+    var speed by remember { mutableStateOf<Float?>(null) }
 
     val fusedLocationClient = remember { LocationServices.getFusedLocationProviderClient(context) }
     val geocoder = remember { Geocoder(context, Locale.getDefault()) }
 
+    // Hold the active LocationCallback so we can remove it on dispose or toggle off
+    var activeCallback by remember { mutableStateOf<LocationCallback?>(null) }
+
+    // Continuous live location tracking with real-time updates
     @SuppressLint("MissingPermission")
-    fun requestLocation() {
+    fun startContinuousTracking() {
         if (!hasLocationPermission) return
+
+        // Remove any previous callback first
+        activeCallback?.let { fusedLocationClient.removeLocationUpdates(it) }
+
         status = "Searching"
-        
-        val locationRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5000)
-            .setMinUpdateIntervalMillis(2000)
+
+        val locationRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 3000)
+            .setMinUpdateIntervalMillis(1500)
+            .setWaitForAccurateLocation(false)
             .build()
-            
-        val locationCallback = object : LocationCallback() {
+
+        val callback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
                 result.lastLocation?.let { loc ->
                     latitude = loc.latitude
                     longitude = loc.longitude
                     accuracy = loc.accuracy
+                    speed = if (loc.hasSpeed()) loc.speed else null
                     lastUpdate = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(loc.time))
-                    status = "Located"
-                    
-                    scope.launch(Dispatchers.IO) {
-                        try {
-                            val addresses = geocoder.getFromLocation(loc.latitude, loc.longitude, 1)
-                            if (!addresses.isNullOrEmpty()) {
-                                val addr = addresses[0]
-                                val addrText = (0..addr.maxAddressLineIndex).joinToString(", ") { addr.getAddressLine(it) }
-                                withContext(Dispatchers.Main) {
-                                    address = addrText
+                    status = "Live"
+                    updateCount++
+
+                    // Reverse geocode (every 5th update to avoid overload)
+                    if (updateCount % 5 == 1) {
+                        scope.launch(Dispatchers.IO) {
+                            try {
+                                val addresses = geocoder.getFromLocation(loc.latitude, loc.longitude, 1)
+                                if (!addresses.isNullOrEmpty()) {
+                                    val addr = addresses[0]
+                                    val addrText = (0..addr.maxAddressLineIndex).joinToString(", ") { addr.getAddressLine(it) }
+                                    withContext(Dispatchers.Main) {
+                                        address = addrText
+                                    }
                                 }
+                            } catch (_: Exception) {
+                                // Geocoding failed silently
                             }
-                        } catch (e: Exception) {
-                            // Geocoding failed
                         }
                     }
-                    
-                    fusedLocationClient.removeLocationUpdates(this)
+
+                    // If not in continuous sharing mode, stop after first good fix
+                    if (!isSharing) {
+                        // Keep tracking - we always stay live now, user can toggle off via back button
+                    }
                 }
             }
         }
-        
-        fusedLocationClient.requestLocationUpdates(locationRequest, locationCallback, Looper.getMainLooper())
+
+        activeCallback = callback
+        fusedLocationClient.requestLocationUpdates(locationRequest, callback, Looper.getMainLooper())
     }
 
+    @SuppressLint("MissingPermission")
+    fun stopContinuousTracking() {
+        activeCallback?.let {
+            fusedLocationClient.removeLocationUpdates(it)
+        }
+        activeCallback = null
+        status = if (latitude != null) "Paused" else "Stopped"
+    }
+
+    // Start tracking when permission is granted, stop on dispose
     LaunchedEffect(hasLocationPermission) {
         if (hasLocationPermission) {
-            requestLocation()
+            startContinuousTracking()
+        }
+    }
+
+    // Cleanup: stop tracking when screen is disposed
+    DisposableEffect(Unit) {
+        onDispose {
+            activeCallback?.let {
+                try {
+                    fusedLocationClient.removeLocationUpdates(it)
+                } catch (_: Exception) {}
+            }
+            activeCallback = null
         }
     }
 
@@ -115,7 +157,10 @@ fun LiveLocationScreen(navController: NavController) {
             TopAppBar(
                 title = { Text("Your Location") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.navigateUp() }) {
+                    IconButton(onClick = {
+                        stopContinuousTracking()
+                        navController.navigateUp()
+                    }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 }
@@ -144,8 +189,8 @@ fun LiveLocationScreen(navController: NavController) {
                         Text("Location permission required", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onErrorContainer)
                         Spacer(modifier = Modifier.height(16.dp))
                         Button(
-                            onClick = { 
-                                permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) 
+                            onClick = {
+                                permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
                             }
                         ) {
                             Text("Grant Permission")
@@ -157,52 +202,109 @@ fun LiveLocationScreen(navController: NavController) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator()
                         Spacer(modifier = Modifier.height(16.dp))
-                        Text("Acquiring location...")
+                        Text("Acquiring live location...")
                     }
                 }
             } else {
+                // Live status indicator
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = when (status) {
+                            "Live" -> Color(0xFF1B5E20).copy(alpha = 0.15f)
+                            "Paused" -> Color(0xFFF57F17).copy(alpha = 0.15f)
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        }
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when (status) {
+                                        "Live" -> Color(0xFF4CAF50)
+                                        "Paused" -> Color(0xFFFFA000)
+                                        else -> Color.Gray
+                                    }
+                                )
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = when (status) {
+                                "Live" -> "● LIVE TRACKING ACTIVE"
+                                "Paused" -> "⏸ TRACKING PAUSED"
+                                else -> "○ SEARCHING..."
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = when (status) {
+                                "Live" -> Color(0xFF4CAF50)
+                                "Paused" -> Color(0xFFFFA000)
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            text = "$updateCount updates",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Main location card
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
                 ) {
                     Column(modifier = Modifier.padding(24.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.LocationOn, contentDescription = null, tint = Color(0xFF4CAF50)) // SafeGreen
+                            Icon(Icons.Default.LocationOn, contentDescription = null, tint = Color(0xFF4CAF50))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(status, style = MaterialTheme.typography.titleMedium, color = Color(0xFF4CAF50), fontWeight = FontWeight.Bold)
                         }
-                        
+
                         Spacer(modifier = Modifier.height(16.dp))
-                        
+
                         Text(
                             text = "${"%.6f".format(latitude)}, ${"%.6f".format(longitude)}",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold
                         )
-                        
+
                         if (address != null) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(address!!, style = MaterialTheme.typography.bodyMedium)
                         }
-                        
+
                         Spacer(modifier = Modifier.height(16.dp))
-                        
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Accuracy: ±${accuracy?.toInt() ?: 0} meters", style = MaterialTheme.typography.bodySmall)
+                            Text("Accuracy: ±${accuracy?.toInt() ?: 0}m", style = MaterialTheme.typography.bodySmall)
+                            if (speed != null && speed!! > 0.5f) {
+                                Text("Speed: ${"%.1f".format(speed!! * 3.6f)} km/h", style = MaterialTheme.typography.bodySmall)
+                            }
                             Text("Updated: $lastUpdate", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
-                
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    LocationStatusIndicator(Icons.Default.ShareLocation, "GPS", true)
-                    LocationStatusIndicator(Icons.Default.SignalCellularAlt, "Network", true)
+                    LocationStatusIndicator(Icons.Default.ShareLocation, "GPS", status == "Live")
+                    LocationStatusIndicator(Icons.Default.SignalCellularAlt, "Network", status == "Live")
                     LocationStatusIndicator(Icons.Default.BatteryFull, "Battery", true)
                 }
 
@@ -230,7 +332,7 @@ fun LiveLocationScreen(navController: NavController) {
                         val mapsLink = "https://maps.google.com/?q=$latitude,$longitude"
                         val intent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, "My current location: $mapsLink")
+                            putExtra(Intent.EXTRA_TEXT, "My current live location: $mapsLink\n\nAccuracy: ±${accuracy?.toInt() ?: 0}m\nUpdated: $lastUpdate\n\nShared via SAATHI AI")
                         }
                         context.startActivity(Intent.createChooser(intent, "Share Location"))
                     },
@@ -241,23 +343,50 @@ fun LiveLocationScreen(navController: NavController) {
                     Text("Share Location")
                 }
 
-                OutlinedButton(
-                    onClick = { requestLocation() },
-                    modifier = Modifier.fillMaxWidth()
+                // Live Tracking Toggle
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (status == "Live") Color(0xFF4CAF50).copy(alpha = 0.1f) else MaterialTheme.colorScheme.surfaceVariant
+                    )
                 ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Refresh Location")
-                }
-                
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Share Live Location", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    Switch(checked = isSharing, onCheckedChange = { isSharing = it })
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            if (status == "Live") Icons.Default.MyLocation else Icons.Default.LocationSearching,
+                            contentDescription = null,
+                            tint = if (status == "Live") Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Continuous Live Tracking",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                if (status == "Live") "Location updates every 3 seconds" else "Tap to resume live tracking",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = status == "Live",
+                            onCheckedChange = { enabled ->
+                                if (enabled) {
+                                    isSharing = true
+                                    startContinuousTracking()
+                                } else {
+                                    isSharing = false
+                                    stopContinuousTracking()
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
